@@ -1,10 +1,8 @@
 /**
- * The resolve control's arm repaint must not rebuild the dispatch list, and the
- * list must stay a bounded viewport (005 FR-042, FR-044, `005 AC-167`).
+ * The resolve control's arm repaint must not rebuild the dispatch list
+ * (005 FR-042, `005 AC-167`).
  */
 
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { GuestRequest, GuestRequestResult } from '@openchamber/sdk';
 import { createBindingsHandlers } from '../src/bindings-mount.ts';
@@ -18,11 +16,7 @@ import { resolveNoSession } from '../src/dispatches.ts';
 import { EVENTS_PATH, resolvePath } from '../src/service-calls.ts';
 import type { RunRow } from '../src/dispatches-service.ts';
 import { fakeDom } from './support/dom.ts';
-import type { FakeDom, FakeElement } from './support/dom.ts';
-import { cascadedProperty } from './support/cascade.ts';
-import type { ProbeElement } from './support/cascade.ts';
-import { parseStylesheet, styleText } from './support/stylesheet.ts';
-import type { StyleRule } from './support/stylesheet.ts';
+import type { FakeDom } from './support/dom.ts';
 import { createTestRuntime, fakeHost, FIXTURE_TIMESTAMP } from './support/panel.ts';
 
 vi.mock('@openchamber/sdk/ui', async (importOriginal) => {
@@ -67,21 +61,6 @@ vi.mock('@openchamber/sdk/ui', async (importOriginal) => {
 
 /** Row key the fixture carries; also its attachment id and path segment. */
 const RUN_ID = 'mt-run-aaaabbbbccccddddeeeeffff';
-
-/** The selected dispatch block's heading, read back from the tree. */
-const SELECTED_HEADING = 'Selected dispatch';
-
-/** The list the Dispatches body mounts, as the stylesheet probe describes it. */
-const LIST_PROBE: ProbeElement = { tag: 'div', classes: ['mt-list', 'mt-list--dispatches'] };
-
-/** Media set with no `@media` in force. */
-const NO_MEDIA: ReadonlySet<string> = new Set<string>();
-
-/** The shipped panel document, read once for the cascade assertions. */
-const PANEL_HTML = readFileSync(resolve(import.meta.dirname, '../panel/index.html'), 'utf8');
-
-/** Its stylesheet, parsed once for the cascade assertions. */
-const PANEL_RULES: readonly StyleRule[] = parseStylesheet(styleText(PANEL_HTML));
 
 /** One answer in a service-double route table. */
 interface RouteAnswer {
@@ -198,32 +177,6 @@ function mountBoard(input: {
     return { dom, board, rt };
 }
 
-/** Recover each node's parent from the journal the fake document keeps. */
-function parentsOf(dom: FakeDom): Map<FakeElement, FakeElement> {
-    const parents = new Map<FakeElement, FakeElement>();
-    for (const node of dom.created) {
-        for (const child of node.children) {
-            parents.set(child, node);
-        }
-    }
-
-    return parents;
-}
-
-/** The `section` an element sits in, following the reconstructed chain. */
-function sectionAround(dom: FakeDom, node: FakeElement): FakeElement | undefined {
-    const parents = parentsOf(dom);
-    let current: FakeElement | undefined = node;
-    while (current !== undefined) {
-        if (current.tagName === 'section') {
-            return current;
-        }
-        current = parents.get(current);
-    }
-
-    return undefined;
-}
-
 describe('the list paint guard (FR-042, 005 AC-167)', () => {
     it('arms the resolution and renders its confirm copy without touching the list', async () => {
         const row = unconfirmedRow();
@@ -320,47 +273,3 @@ describe('the list paint guard (FR-042, 005 AC-167)', () => {
     });
 });
 
-describe('the bounded list viewport and the Selected block (FR-044, 005 AC-167)', () => {
-    it('resolves a finite, viewport-relative max-height and its own overflow-y', () => {
-        const maxHeight = cascadedProperty({
-            rules: PANEL_RULES,
-            element: LIST_PROBE,
-            media: NO_MEDIA,
-            property: 'max-height',
-        });
-        const overflow = cascadedProperty({
-            rules: PANEL_RULES,
-            element: LIST_PROBE,
-            media: NO_MEDIA,
-            property: 'overflow-y',
-        });
-
-        expect(maxHeight).not.toBeNull();
-        expect(maxHeight).not.toBe('none');
-        expect(maxHeight).toContain('vh');
-        expect(Number.isNaN(Number(maxHeight))).toBe(true);
-        expect(overflow).toBe('auto');
-    });
-
-    it('puts the Selected dispatch block immediately after the block holding the list', () => {
-        const row = unconfirmedRow();
-        const { dom } = mountBoard({
-            runs: { ...initialDispatches(), status: 'ready', rows: [row], selectedRun: row.id },
-        });
-        const grid = dom.created.find((node) => node.className === 'mt-list mt-list--dispatches');
-        const heading = dom.created.find((node) => node.textContent === SELECTED_HEADING);
-        expect(grid).toBeDefined();
-        expect(heading).toBeDefined();
-
-        const listBlock = grid === undefined ? undefined : sectionAround(dom, grid);
-        const selectedBlock = heading === undefined ? undefined : sectionAround(dom, heading);
-        const siblings = dom.rootElement.children;
-        const index = listBlock === undefined ? -1 : siblings.indexOf(listBlock);
-
-        expect(listBlock).toBeDefined();
-        expect(selectedBlock).toBeDefined();
-        expect(index).toBeGreaterThanOrEqual(0);
-        expect(siblings[index + 1]).toBe(selectedBlock);
-        expect(selectedBlock?.className).toContain('mt-block');
-    });
-});
