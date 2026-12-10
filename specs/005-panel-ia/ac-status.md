@@ -120,3 +120,17 @@ audit row, adds no wire operation, and touches no existing member's shape.
 
 **Task ids refer to the consolidated list** at
 [`002-agent-event-extension/tasks.md` §"Issue #9 block (2026-10-03)"](../002-agent-event-extension/tasks.md).
+
+---
+
+## Amendment note — 2026-10-23 (spec v1.23.0: no-change repaints move nothing; **met**; revised 2026-10-24)
+
+The table above remains the record of what proved what when this feature was accepted. **v1.23.0 adds one criterion; it was implemented 2026-10-23** — listed here so this file stays the single place a reader checks. Nothing above changes: the amendment re-cuts FR-042 in place (position now covers the page viewport and the list's three paint inputs), adds no `FR-` number, and moves no wire, storage, capability, or audit surface. `SC-104`, `SC-108`, and `SC-114(c)` are untouched — **Dispatches still has activation and `Refresh dispatches` only, with no cadence and no timer** (Action C is not taken up).
+
+**Revised 2026-10-24**: a first cut also bounded the dispatch list to keep the Selected block near the row, with a `005 AC-167` clause asserting the cap and the DOM order. The product owner **rejected that mechanism** — a cap does not make the controls' distance a property of the row — so the clause is removed with the mechanism, **FR-044 is unchanged by this amendment**, and the row-anchored design is deferred to **`011`**. This note therefore records AC-167 (1) – (3) only.
+
+| Criterion | Status | Evidence |
+| --- | --- | --- |
+| **005 AC-167** *(no-change repaints do not touch the list)* | Met | `tests/dispatches-arming.test.ts` — one activation arms the control and renders its confirm copy with the list handle's `update` **uncalled**; a second activation posts **exactly one** request; `update` **is** called for each of the three paint inputs changed on its own (items, selection, empty text). `npm run shot` with the `selected-unconfirmed` scene at 720 px, 560 px, and `--width 320` produced `screenshots/panel-dispatches-selected-unconfirmed.png`, `-narrow.png`, and `screenshots/selected-unconfirmed-320/panel-dispatches-selected-unconfirmed.png`; each shows the armed confirm copy and nothing more — the frames are a visual record, and the criterion is the offline suite |
+
+**Task ids refer to** [`tasks.md` §"Amendment tasks — v1.23.0 repaint guard"](./tasks.md).

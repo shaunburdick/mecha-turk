@@ -178,6 +178,7 @@ GET /v1/events?limit=25&cursor=<opaque>&bindingId=<id>&state=<state>
 - **Cursor** is an opaque page-boundary token encoding the snapshot's last row key; the panel never parses it. `total` is `null` when the service cannot honestly supply one — the tab then says *total unavailable* rather than presenting the page size as a total (FR-042, NFR-112).
 - **Filters** are server-side and compose with the page: `bindingId` exact; `state` accepts one of 003's exact state tokens **or** the literal `blocked` matching the whole `blocked:*` family. An unknown token is `422 validation` with `field` + `remediation` — never silently ignored (FR-003).
 - **Previous** is served from a panel-side `cursorStack: (string | null)[]` + `pageIndex`, so position survives a refresh within the mount (FR-042; edge case "a refresh returns the operator to the page they were on").
+- **A repaint paints the list only when the list's paint input changes (FR-042, v1.23.0)**: the input is exactly `{ items, selectedId, emptyText }` — `dispatchRows(runs)`, `runs.selectedRun`, `dispatchEmptyText(runs)` — memoised on the board and compared by value, so `dispatchesList.update` is not called at all when none of the three moved. Arming a control writes `pendingAction` and `note`, neither of which is a list input, so the SDK neither rebuilds the rows nor runs `setActive`'s `scrollIntoView` on the active row. **A repaint that does change any of the three still paints** — that half is asserted, so the guard cannot pass by freezing. §R.2 / D27.
 
 ### The single state→affordance table (FR-044, FR-045)
 
@@ -1093,3 +1094,112 @@ No automatic retry or timer of any kind. No `Math.random()` or third entropy sou
 ## N.11 Phase-6 task block
 
 See [`tasks.md`](./tasks.md) → *Amendment tasks — v1.21.0 startup rendering and failure recovery* (N-01 – N-11).
+
+---
+
+# Amendment plan — 005 v1.23.0 no-change repaints move nothing (2026-10-23; revised 2026-10-24)
+
+A dated Phase-4 record for the v1.23.0 amendment (GitHub issue #72, deferred **Action D**). Its normative source is `spec.md`: **FR-042** (position covers the page viewport and the list's scroll position, and names the list's three paint inputs) and **`005 AC-167`** (1) – (3). **FR-044 is unchanged by this amendment.** Phases 1–3 are frozen as approved — `spec.md` and `changelog.md` are not edited here; this plan and `tasks.md` are one handoff under one gate.
+
+**Baseline**: branch `multi-dispatch-bug`, off `main`, carrying the v1.23.0 edits to `specs/003-dispatch-integrity/` and `specs/005-panel-ia/` (the code landed as `60c24a5`, the task close as `5651322`). `node_modules` is installed here; `npm run shot` additionally needs `agent-browser` on `PATH` and takes about a minute.
+
+## R.1 What changes: a repaint guard over the list's paint input (D27)
+
+The defect is not missing capability, it is a broken promise already made. `repaintDispatchesBoard` called `dispatchesList.update` unconditionally; the pinned SDK's `update` merges props and calls `paint()`, and `paint()` clears the node, rebuilds every row, and runs `scrollIntoView({ block: 'nearest' })` on the active row (`node_modules/@openchamber/sdk/dist/ui/list.js`). Every repaint therefore scrolled the selected row into view — the jump that pushed the first click's confirm copy off screen, out of reach of the second click that confirms it.
+
+The fix is one guard: `repaintDispatchesBoard` compares the full paint input and calls `update` only when it changed. Arming a control writes `pendingAction` and `note`, neither of which is a list input, so the arm repaint costs the list nothing; a repaint that does change an input still paints (§R.2, D27) — that half is what keeps the guard from being a freeze, and it is asserted.
+
+**Unchanged, by name**: no wire member, query parameter, route, DTO, storage key, capability, permission, manifest field, version, audit row, or `PanelState` member. **No cadence and no timer** — `SC-114(c)` stands as written (Dispatches' reads are activation and `Refresh dispatches`, nothing else), so **Action C is not taken up**. `SC-104`'s state→affordance table and `SC-108`'s one-loop/zero-orphan counts are untouched. FR-049's single `busy` gate and the one dispatch path in `src/dispatches.ts` are unmodified — which is why the second activation still posts exactly one request, asserted by `005 AC-167`(2) as a request count rather than trusted.
+
+## R.1.1 The bounded list viewport: specified, implemented, removed (2026-10-24)
+
+A first cut of this amendment carried a second mechanism: `div.mt-list--dispatches` became the list's own scroll container (`max-height: clamp(9rem, 45vh, 26rem)`; `overflow-y: auto`), with a `005 AC-167` clause asserting the cascade and the Selected block's DOM order, and a 320 px capture as its evidence. **The product owner rejected the cap on 2026-10-24**: it does not make the controls' distance a property of the row — the block still sits below the list rather than with the row — so the mechanism, its criterion clause, its assertions, and the frames' adjacency claim were removed with it. The row-anchored design (the resolve controls rendered as children of the selected row, on a panel-owned list rather than the SDK's `mountList`) is deferred to **`011`** (changelog.md → `### v1.23.0`).
+
+The removal is not a redesign and leaves no half-measure behind: the stylesheet rule and its comment are gone (`panel/index.html` matches `main` again), `tests/dispatches-arming.test.ts` keeps only the guard's assertions, and `tests/support/cascade.ts` is back to `main`'s version with `cascadedDisplay` as its only export, because the generic `cascadedProperty` existed for the cap assertion alone. **`T-052` is withdrawn and its number is not reused.** The `selected-unconfirmed` scene and its `drive` stay: the armed state is still worth a frame, and a frame now asserts nothing about adjacency or a scrollbar.
+
+## R.2 The guard's paint input, and where it lives (D27)
+
+The paint input is `{ items, selectedId, emptyText }`, built exactly where `repaintDispatchesBoard` already builds it:
+
+| Member | Source | Why it is in the input |
+| --- | --- | --- |
+| `items` | `dispatchRows(runs)` — the built `ListItem[]` | the rows are what `paint()` renders; anything the row builder reads is already baked into the item |
+| `selectedId` | `runs.selectedRun` | `paint` writes each row's `aria-selected` from it and `setActive` keys the `scrollIntoView` off it, so a selection change is a real paint |
+| `emptyText` | `dispatchEmptyText(runs)` | it changes with the active filter, so items + selection alone would leave the previous filter's empty sentence under a new filter line (the Gate-1 F6 correction) |
+
+**Not** `runs` object identity, **not** `busy` (a busy repaint disables buttons, not rows), **not** `note`, **not** `pendingAction` (arming writes those two, and neither is a list input — that is the whole point), and **not** `runs.rows` re-hashed into a signature: a signature would re-list the fields `dispatchRow` reads and drift from it the first time a row gains a field, which is exactly the class of bug this feature exists to end. Comparing the built items cannot drift — whatever the builder reads, the item carries.
+
+Comparison is **by value** on each item (`id`, `leading`, `title`, `subtitle`, `meta`, `badge.label`, `badge.tone`, `disabled`), because `dispatchRows` returns fresh objects and a fresh array on every call, so identity comparison would always answer "changed" and the guard would never fire. The cost is one pass over at most 100 short items per repaint.
+
+**One consequence worth stating rather than discovering**: `meta` is `elapsedSince(row.detectedAt)`, a relative age, so a repaint a minute after the last one *is* a change and does repaint — correct, and invisible in the arm case, which repaints in the same tick.
+
+**Where the memo lives**: a field on `DispatchesBoard` — `listPaint: ListPaint | null`, `null` meaning "nothing painted yet" so the first repaint always paints. Chosen over a module-level memo beside the mount because a module slot outlives the board it describes (a second board in one page, or the next test in the same file, would inherit it) and would need a reset the mounter must remember to call — an invariant nothing enforces. The board is the object that already owns the list handle, so the memo is a member of the thing it is about, and **a mount resets it by construction**: `mountDispatchesBoard` creates the board object, so there is nothing to clear and `disposeDispatchesBoard` needs no line for it. Reading the last paint back off the handle instead is not available: the SDK keeps `props` private and exposes only `update`/`dispose`.
+
+**And the half that keeps it from being a freeze**: a changed input still repaints, rebuilds, and re-runs `setActive`'s `scrollIntoView`. FR-042 scopes position preservation to the repaint that changes **none** of the three inputs, so the guard deliberately does not stash and restore the list's `scrollTop` across a changed paint: the pinned SDK's handle carries no scroll API, so restoring it would mean reaching into a node the SDK owns.
+
+## R.3 The evidence the pull request carries (D28)
+
+`npm run shot -- dispatches --scene selected-unconfirmed` captures the armed state at the default width and at 560 px, and a `--width 320` run takes its own `--out` because the stem is identical. The frame is a visual record, not an acceptance clause: **`005 AC-167` has no shot clause**, and its proof is the suite's spy on `update` (§R.2). Two facts about the harness decide what that scene can be:
+
+1. **The fixture already holds the row.** `tools/visual/fixtures.json`'s base `events` answer carries `mt-run-a7` — `unconfirmed`, #112 in `acme/api`. So the scene needs **no delta** and `fixtures.js`'s merge path stays exactly as it is; the scene is `{ summary, tab, drive, delta: {} }`.
+2. **Selection and arming are panel state, not fixture state.** `selectedRun` is written only by `selectDispatch` (a click) and by `loadDispatches`'s drop-a-row-that-is-gone rule (a read); `pendingAction` only by `armControl` (a click). Nothing in the document can express either, so a delta alone would photograph an *unarmed* Dispatches tab under a name that promises the armed one.
+
+So the scene names `tab: "dispatches"` and `drive: "arm-resolve-no-session"`, and **the drive lives in the harness**: `tools/visual/host.js` gains one function in its `__MT__` control surface with a closed name table (the file already reads the guest document for `[role="tab"]`, `[data-body]`, and `[data-body-region]`, so two more product anchors are its own kind of knowledge, not a new engine). For `arm-resolve-no-session` it presses the list row whose badge reads `unconfirmed`, settles a paint, then presses the button whose text is `No session was created`, and settles again. `shot.js` calls it once, immediately after the scene's tab is activated and before `fitViewport`, and refuses an unknown `drive` or `tab` at the command line the way it already refuses an unknown scene — so a typo cannot publish a frame labelled with a state it does not show. Driving the real nodes rather than `agent-browser` refs is deliberate: a row press repaints the list and invalidates every ref the snapshot handed out, and the press must land on the row the frame is about. A scene that names a tab captures **that** tab — a `--scene` run naming a different tab is refused rather than photographed without its drive, since the frame's filename would otherwise promise a state it does not show.
+
+**The drive must run once per page load, not once per width.** A second activation of the same resolve control *is* the confirmation and posts the resolution, after which the row is no longer `unconfirmed` and the frame would be a picture of the resolved state — so the flag is cleared as the drive fires and a `--width` run, which loads a fresh page, drives again. That trap is named in the task.
+
+**Two runs, two output directories.** The default capture writes `panel-dispatches-selected-unconfirmed.png` (720 px) and `-narrow.png` (560 px); `--width 320` writes the *same stem*, so it takes its own `--out` or it overwrites the 720 px frame.
+
+**What the frames can and cannot show.** `layout.js`'s `assertLayout` requires `regionHeight == bodyHeight`, so the harness grows the viewport to the body and every capture is scroll-free: the jump itself is not photographable. What a frame shows is the armed confirm copy rendered on the control the drive pressed, and nothing else — not where the Selected block sits, not a scroller, not a scroll position.
+
+**If `agent-browser` is not available in the implementing worktree**, the frame is not produced and the task says so; the criterion is unaffected, because AC-167's (1) – (3) are asserted offline in `tests/dispatches-arming.test.ts`.
+
+No new test guards the tooling: a broken `drive` fails at capture time with a message naming the scene, which is louder than a suite that re-asserts `shot.js`'s own command line.
+
+## R.4 Rejected alternatives
+
+| Alternative | Why not |
+| --- | --- |
+| **Per-row expansion** — render the resolutions inside the selected row | puts the controls where the operator is looking, but the SDK's row is a fixed `button` with `title`/`subtitle`/`badge`/`meta` slots and no expansion affordance; it would need a renderer the pinned SDK does not provide, an accessibility pass of its own, and it would break the row's single focus stop. Declined at the amendment's Gate 1 and not re-opened. |
+| **A custom row renderer** — build the rows outside `mountList` | the same cost as expansion plus the loss of the SDK's listbox semantics (roving focus, `aria-activedescendant`, keyboard traversal), all of which the panel gets for free today. |
+| **A modal or dialog over the page** | the panel has no dialog primitive (`armControl` says so in its own docblock: *the panel has no dialog primitive, so a state-changing action confirms the way Remove-account does*), so a modal would be hand-built DOM over the shell with its own focus trap — the widest of these, for a control that already exists. |
+| **A second list** — a compact "selected row" list under the set block | two lists of the same rows means two selections to keep in step, two `dispatchRows` passes (and therefore two redaction passes), and one fact rendered twice — FR-051's exactly-once rule applied to a surface that has no second home. |
+| **Freeze the list** — never repaint it while a row is selected | the cheap way to stop the jump, and it fails `005 AC-167`(3) by construction: a fetched row would never appear, and a filter change would leave the old empty sentence under the new filter line. |
+| **Restore the list's `scrollTop` after every repaint** | reaching into the SDK's own node to save and restore a scroll offset; the handle exposes no such API, and FR-042 only asks for preservation on the repaint that changes nothing. |
+
+With the cap withdrawn (§R.1.1), the row-anchored options in this table — per-row expansion, a custom renderer, a modal — are `011`'s to decide; they stay here as the record of what was weighed, not as this amendment's choice.
+
+## R.5 Constitution alignment — v1.3.0
+
+- **III (durable and idempotent work)** — *served*: confirm-then-act is the guard that keeps one operator intention from becoming two dispatches, and the change touches neither `armControl`'s arming rule nor the single `busy` gate; `005 AC-167`(2) asserts **exactly one** request from the second activation, as a count.
+- **IV (human-visible auditability)** — *served*: the operator must be able to read what a control will do before it acts, and an armed control whose confirm copy has been scrolled out of view by the panel's own repaint fails that. The copy is still written by `armControl`, unchanged; it is now readable where the click happened.
+- **VI (specification and verification before implementation)** — `005 AC-167` exists before the code, and both halves are asserted: no `update` on a no-change repaint, `update` on each of the three changed inputs.
+- **I, II, V, VII** — unaffected: no provider, contract, discovery path, credential, capability, process, or host boundary moves. Nothing is failed open: the guard decides only whether to repaint, never whether an action may run.
+- **Load-bearing `AGENTS.md` invariants** — **1** (the rebuilt `panel/main.js` committed with its sources: T-057), **7** (zero suppressions, zero `any`; the comparison helper needs no disable), **4** (no `host.storage` key added or renamed), **10** (no wire or evidence-schema change), **6** (SDK stays pinned exactly — this plan reads `dist/ui/list.js` and changes nothing about it).
+- **Exceptions**: none. No constitutional amendment is requested.
+
+## R.6 Out-of-scope guard (check before any task feels like "just one more")
+
+No timer, cadence, or scheduled re-read on Dispatches — `SC-114(c)` is untouched and Action C is not taken up. No new service read. No per-row expansion, custom renderer, modal, or second list (§R.4) — that design is `011`'s. No change to `armControl`, `resolveConfirmCopy`, `runAffordance`, or `SC-104`'s table. No new `PanelState` member — the memo is a board field, deliberately, so the guard cannot be persisted, journalled, or observed by another module. No service, wire, DTO, route, manifest, capability, storage, `SERVICE_VERSION`, SDK-pin, or version change. No bounded list viewport, here or on the audit and source-reference lists: the mechanism was rejected (§R.1.1) and the row-anchored replacement is `011`'s. No site, `README.md`, or `DESIGN.md` edit. No change to the page-size default, the request grammar, or the retained order.
+
+## R.7 Risks (this amendment only)
+
+| Risk | Mitigation |
+| --- | --- |
+| The guard becomes a freeze, and a fetched or filtered row never reaches the DOM | `005 AC-167`(3) asserts three positive cases — items, selection, and empty text each repaint on their own — so a `return` placed one line too early fails the suite |
+| The guard keyed on `runs` identity, or on a re-derived signature, instead of the built items | value comparison over the items `dispatchRows` returns; a signature would be a second list of the fields the row builder reads, which drifts the first time a row gains one |
+| The removal read as the adjacency requirement being dropped | FR-044 is unchanged by this amendment and the row-anchored mechanism is `011`'s; §R.1.1 records the decision |
+| The scene's drive posts a resolution on a second width | one shot per page load, flag cleared as the drive fires; a `--width` run loads a fresh page (§R.3) |
+| An unarmed frame published under the armed scene's filename | unknown `drive`/`tab` refused at the command line; the drive runs before `fitViewport`, so the capture measures the armed body |
+| The 320 px run overwriting the 720 px frame | separate `--out` for the narrow run (§R.3) |
+
+## R.8 Supporting artifacts skipped, and why
+
+- **`research.md`** — the one external premise this amendment rests on (what `update` does to the SDK's list) was read in this worktree from the pinned `node_modules/@openchamber/sdk/dist/ui/list.js` and is recorded in §R.1/R.2; a new research file would restate it.
+- **`data-model.md`** — no persisted entity, no wire member, and no `PanelState` member is added; the memo is a mounted board's field.
+- **`contracts/`** — nothing consumed outside this repo changes. `contracts/dispatch-list.md` §4 ("Panel-side page state") describes `cursorStack`/`pageIndex`/`limit`/`filters`, all byte-identical after this amendment; the guard is not a wire concern, so no contract is recut.
+- **`quickstart.md`** — no operator procedure changes; the gates are the existing `npm run verify` plus the shot command in T-055/T-056.
+
+## R.9 Phase-6 task block
+
+See [`tasks.md`](./tasks.md) → *Amendment tasks — v1.23.0 repaint guard* (`T-051`, `T-053` – `T-057`; `T-052` is withdrawn and its number is not reused).
